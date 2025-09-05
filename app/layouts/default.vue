@@ -5,9 +5,18 @@ import AppFooter from "~/components/AppFooter.vue";
 import AppSidebar from "~/components/AppSidebar.vue";
 import AppNavbar from "~/components/AppNavbar.vue";
 import NotificationSystem from "~/components/ui/NotificationSystem.vue";
+import { useSSO } from '~/composables/useSSO';
 
 const sidebarWidth = ref(256); // 64 * 4 = 256px (w-64)
 const isFullscreen = ref(false);
+
+// Inicializar sistema SSO inteligente
+const sso = useSSO({
+  verificationInterval: 3 * 60 * 1000, // 3 minutos
+  enableFocusVerification: true,
+  enableVisibilityVerification: true,
+  portalCode: 'servicios-aeropuertuarios'
+});
 
 const updateSidebarWidth = (isOpen: boolean) => {
   sidebarWidth.value = isOpen ? 256 : 64; // w-64 : w-16

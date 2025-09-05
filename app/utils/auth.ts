@@ -27,10 +27,12 @@ export class AuthService {
    */
   async checkUserExists(username: string): Promise<any> {
     try {
-      return await authApiRequest(API_CONFIG.AUTH_API.ENDPOINTS.USER_INFO, {
-        method: 'POST',
-        body: { username }
-      })
+      return await authApiRequest(
+        `${API_CONFIG.AUTH_API.ENDPOINTS.USER_INFO}?username=${encodeURIComponent(username)}`, 
+        {
+          method: 'GET'
+        }
+      )
     } catch (error) {
       console.error('Error verificando usuario:', error)
       throw error
@@ -73,11 +75,13 @@ export class AuthService {
         API_CONFIG.AUTH_API.ENDPOINTS.VERIFY_CODE,
         {
           method: 'POST',
-          body: { code }
+          body: { 
+            codigo: code
+          }
         }
       )
       
-      if (response.token || response.authenticated) {
+      if (response.two_factor_verified) {
         await this.handleSuccessfulLogin(response)
       }
       
@@ -143,6 +147,16 @@ export class AuthService {
       if (response.portales) {
         localStorage.setItem('portales', JSON.stringify(response.portales))
         console.log('💾 Guardado portales:', response.portales)
+        
+        // Encontrar y guardar el portal actual (servicios-aeropuertuarios)
+        const currentPortal = response.portales.find((portal: any) => 
+          portal.codigo === 'servicios-aeropuertuarios' || portal.codigo === 'servicios-aeroportuarios'
+        )
+        
+        if (currentPortal) {
+          localStorage.setItem('current_portal', JSON.stringify(currentPortal))
+          console.log('💾 Guardado portal actual:', currentPortal)
+        }
       }
 
       // Marcar como autenticado
@@ -157,12 +171,36 @@ export class AuthService {
   }
 
   /**
-   * Verificar sesión del servidor
+   * CAPA 1: Verificación rápida local (sin peticiones al servidor)
+   */
+  quickAuthCheck(): {
+    hasBasicAuth: boolean
+    hasPortalAccess: boolean
+    needsServerVerification: boolean
+  } {
+    if (!process.client) {
+      return { hasBasicAuth: false, hasPortalAccess: false, needsServerVerification: true }
+    }
+
+    const hasAuth = localStorage.getItem('isAuthenticated') === 'true'
+    const hasPortal = localStorage.getItem('current_portal')
+    const userData = localStorage.getItem('user_data')
+    
+    return {
+      hasBasicAuth: hasAuth && !!userData,
+      hasPortalAccess: hasAuth && !!hasPortal,
+      needsServerVerification: hasAuth && !!hasPortal // Si pasa quick check, verificar en servidor
+    }
+  }
+
+  /**
+   * Verificar sesión del servidor con validación de portal
    */
   async verifyServerSession(): Promise<{
     isValid: boolean
     userData?: User
     portales?: Portal[]
+    hasPortalAccess?: boolean
     error?: string
   }> {
     try {
@@ -170,7 +208,7 @@ export class AuthService {
       
       const response = await authApiRequest<AuthResponse>(
         API_CONFIG.AUTH_API.ENDPOINTS.VERIFY_SESSION,
-        { method: 'POST' }
+        { method: 'GET' }
       )
       
       console.log('📡 Respuesta del servidor:', response)
@@ -178,18 +216,33 @@ export class AuthService {
       if (response.authenticated === true) {
         console.log('✅ Servidor confirma autenticación')
         
+        // Verificar acceso al portal específico
+        const portalAccess = this.verifyPortalAccess(response.portales || [], 'servicios-aeropuertuarios')
+        
+        if (!portalAccess.hasAccess) {
+          console.log('❌ Usuario sin acceso al portal:', portalAccess.reason)
+          // Limpiar datos locales si no tiene acceso
+          this.clearSessionData()
+          return {
+            isValid: false,
+            hasPortalAccess: false,
+            error: `Sin acceso al portal: ${portalAccess.reason}`
+          }
+        }
+        
         // Actualizar datos locales con datos del servidor
         if (process.client) {
           if (response.usuario) {
-            const userData = {
-              ...response.usuario,
-              portales: response.portales || []
-            }
-            localStorage.setItem('user_data', JSON.stringify(userData))
+            localStorage.setItem('user_data', JSON.stringify(response.usuario))
           }
           
           if (response.portales) {
             localStorage.setItem('portales', JSON.stringify(response.portales))
+            
+            // Guardar portal actual específico
+            if (portalAccess.portal) {
+              localStorage.setItem('current_portal', JSON.stringify(portalAccess.portal))
+            }
           }
           
           localStorage.setItem('isAuthenticated', 'true')
@@ -198,7 +251,8 @@ export class AuthService {
         return {
           isValid: true,
           userData: response.usuario,
-          portales: response.portales
+          portales: response.portales,
+          hasPortalAccess: true
         }
       } else {
         console.log('❌ Servidor no confirma autenticación')
@@ -351,6 +405,74 @@ export class AuthService {
   }
 
   /**
+   * Obtener información del portal actual (servicios-aeropuertuarios)
+   */
+  getCurrentPortal(): any | null {
+    try {
+      if (!process.client) return null
+      const currentPortal = localStorage.getItem('current_portal')
+      return currentPortal ? JSON.parse(currentPortal) : null
+    } catch (error) {
+      console.error('Error obteniendo portal actual:', error)
+      return null
+    }
+  }
+
+  /**
+   * Obtener perfil del usuario en el portal actual
+   */
+  getUserProfile(): string {
+    try {
+      const currentPortal = this.getCurrentPortal()
+      return currentPortal?.perfil || 'usuario'
+    } catch (error) {
+      console.error('Error obteniendo perfil del usuario:', error)
+      return 'usuario'
+    }
+  }
+
+  /**
+   * Obtener funcionalidades del usuario en el portal actual
+   */
+  getUserFunctionalities(): string[] {
+    try {
+      const currentPortal = this.getCurrentPortal()
+      return currentPortal?.funcionalidades || []
+    } catch (error) {
+      console.error('Error obteniendo funcionalidades del usuario:', error)
+      return []
+    }
+  }
+
+  /**
+   * Verificar acceso a un portal específico
+   */
+  private verifyPortalAccess(portales: Portal[], portalCode: string): {
+    hasAccess: boolean
+    reason?: string
+    portal?: Portal
+  } {
+    if (!portales || portales.length === 0) {
+      return { hasAccess: false, reason: 'Usuario sin portales asignados' }
+    }
+
+    const targetPortal = portales.find((portal: any) => 
+      portal.codigo === portalCode || portal.codigo === 'servicios-aeroportuarios'
+    )
+
+    if (!targetPortal) {
+      return { hasAccess: false, reason: 'Portal no asignado al usuario' }
+    }
+
+    // Verificar que tenga funcionalidades mínimas
+    if (!targetPortal.funcionalidades || targetPortal.funcionalidades.length === 0) {
+      return { hasAccess: false, reason: 'Sin funcionalidades asignadas en este portal' }
+    }
+
+    return { hasAccess: true, portal: targetPortal }
+  }
+
+  /**
    * Cambiar contraseña
    */
   async changePassword(oldPassword: string, newPassword: string): Promise<any> {
@@ -366,45 +488,82 @@ export class AuthService {
   }
 
   /**
-   * Logout completo
+   * Logout completo - Elimina cookies del servidor Y limpia localStorage
    */
-  async logout(): Promise<boolean> {
+  async logout(redirectTo: string = '/login'): Promise<boolean> {
     try {
       if (!process.client) return false
 
-      // Limpiar todo el localStorage relacionado con autenticación
-      const keysToRemove = [
-        'isAuthenticated',
-        'user_data',
-        'portales',
-        'selectedAirport',
-        'auth_token',
-        'pending_2fa_credentials'
-      ]
+      console.log('🔓 Iniciando logout...')
+
+      // Paso 1: Intentar logout en el servidor para eliminar cookies HttpOnly
+      try {
+        await authApiRequest(API_CONFIG.AUTH_API.ENDPOINTS.LOGOUT, {
+          method: 'POST'
+        })
+        console.log('✅ Logout en servidor exitoso')
+      } catch (serverError) {
+        console.warn('⚠️ Error en logout del servidor (continuando con logout local):', serverError)
+      }
       
-      keysToRemove.forEach(key => localStorage.removeItem(key))
+      // Paso 2: Limpiar localStorage y sessionStorage
+      this.clearSessionData()
       
-      // Limpiar sessionStorage también
-      sessionStorage.removeItem('pending_2fa_credentials')
-      sessionStorage.removeItem('showAirportAutoSelected')
+      // Paso 3: Redireccionar según el tipo de logout
+      if (redirectTo) {
+        window.location.href = redirectTo
+      }
       
       console.log('🔓 Logout completado')
       
       return true
     } catch (error) {
-      console.error('Error en logout:', error)
+      console.error('❌ Error en logout:', error)
+      // Aún así limpiar datos locales en caso de error
+      this.clearSessionData()
+      if (redirectTo) {
+        window.location.href = redirectTo
+      }
       return false
     }
   }
 
   /**
+   * Limpia toda la información de sesión local (solo localStorage)
+   * NO hace llamadas al servidor - eso lo maneja el método logout()
+   */
+  clearSessionData(): void {
+    if (!process.client) return
+
+    // Limpiar localStorage
+    const localStorageKeys = [
+      'isAuthenticated',
+      'user_data',
+      'portales',
+      'current_portal',
+      'selectedAirport',
+      'auth_token',
+      'pending_2fa_credentials'
+    ]
+    
+    localStorageKeys.forEach(key => localStorage.removeItem(key))
+    
+    // Limpiar sessionStorage
+    const sessionStorageKeys = [
+      'pending_2fa_credentials',
+      'showAirportAutoSelected'
+    ]
+    
+    sessionStorageKeys.forEach(key => sessionStorage.removeItem(key))
+    
+    console.log('🧹 Session data cleared')
+  }
+
+  /**
    * Redirigir al login
    */
-  redirectToLogin(): void {
-    this.logout()
-    if (process.client) {
-      navigateTo('/login')
-    }
+  async redirectToLogin(): Promise<void> {
+    await this.logout('/login')
   }
 }
 

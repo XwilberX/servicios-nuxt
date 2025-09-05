@@ -12,11 +12,10 @@ import {
   MapPinIcon,
   Bars3Icon,
   XMarkIcon,
-  UserCircleIcon,
-  ArrowRightOnRectangleIcon,
 } from "@heroicons/vue/24/outline";
-import { inject, ref, watch, computed } from "vue";
+import { inject, ref, watch, onMounted } from "vue";
 import { authService } from '~/utils/auth';
+import { useNotificationStore } from '~/composables/useNotificationStore';
 
 interface MenuItem {
   name: string;
@@ -42,14 +41,71 @@ const updateSidebarWidth = inject("updateSidebarWidth") as (
   isOpen: boolean,
 ) => void;
 
-// Datos del usuario desde authService
-const userData = computed(() => authService.getUserData())
-const userName = computed(() => {
-  if (!userData.value) return 'Usuario'
-  return userData.value.first_name 
-    ? `${userData.value.first_name} ${userData.value.last_name || ''}`.trim()
-    : userData.value.username
+// Composables y estado
+const notificationStore = useNotificationStore()
+
+// Estados reactivos para datos del usuario y aeropuertos
+const userData = ref<any>(null)
+const availableAirports = ref<any[]>([])
+const selectedAirport = ref<any>(null)
+const selectedAirportId = ref('')
+const showAirportModal = ref(false)
+
+
+// Cargar datos desde authService
+const loadUserData = () => {
+  if (process.client) {
+    try {
+      // Obtener datos del usuario
+      const user = authService.getUserData()
+      userData.value = user
+      
+      // Obtener portales y aeropuertos
+      const portales = authService.getPortales()
+      if (portales && Array.isArray(portales)) {
+        const serviciosPortal = portales.find((p: any) => 
+          p.codigo === 'servicios-aeropuertuarios' || p.codigo === 'servicios-aeroportuarios'
+        )
+        availableAirports.value = serviciosPortal?.aeropuertos || []
+      }
+      
+      // Obtener aeropuerto seleccionado desde localStorage
+      const savedAirport = localStorage.getItem('selectedAirport')
+      if (savedAirport) {
+        selectedAirport.value = JSON.parse(savedAirport)
+        selectedAirportId.value = selectedAirport.value?.id?.toString() || ''
+      }
+      
+      console.log('Datos cargados:', {
+        user: userData.value,
+        airports: availableAirports.value.length,
+        selected: selectedAirport.value
+      })
+    } catch (error) {
+      console.error('Error cargando datos del usuario:', error)
+    }
+  }
+}
+
+// Cargar datos al montar
+onMounted(() => {
+  if (process.client) {
+    loadUserData()
+    
+    // Click outside handler para cerrar modal
+    document.addEventListener('click', handleClickOutside)
+  }
 })
+
+// Cerrar modal al hacer click fuera
+const handleClickOutside = (event: Event) => {
+  const modal = document.querySelector('.airport-modal')
+  const button = event.target as HTMLElement
+  
+  if (modal && showAirportModal.value && !modal.contains(event.target as Node) && !button.closest('[data-airport-toggle]')) {
+    showAirportModal.value = false
+  }
+}
 
 // Configuración de menús agrupados
 const menuGroups: MenuGroup[] = [
@@ -100,14 +156,39 @@ watch(
   { immediate: true },
 );
 
-const handleLogout = async () => {
-  try {
-    await authService.logout()
-    await navigateTo('/login')
-  } catch (error) {
-    console.error('Error en logout:', error)
+
+// Funciones para manejo de aeropuertos
+const handleAirportChange = (airportId: string) => {
+  if (!airportId) return
+  
+  const airport = availableAirports.value.find(a => a.id.toString() === airportId)
+  if (!airport) return
+  
+  // Solo cambiar si es diferente
+  if (selectedAirport.value?.id.toString() !== airportId) {
+    selectedAirport.value = airport
+    selectedAirportId.value = airportId
+    
+    // Guardar en localStorage
+    if (process.client) {
+      localStorage.setItem('selectedAirport', JSON.stringify(airport))
+    }
+    
+    // Mostrar notificación
+    notificationStore.success(`Aeropuerto cambiado: ${airport.descripcion}`)
+    
+    // Emitir evento para otros componentes
+    window.dispatchEvent(new CustomEvent('airportChanged', { 
+      detail: airport 
+    }))
   }
-};
+  
+  showAirportModal.value = false
+}
+
+const toggleAirportModal = () => {
+  showAirportModal.value = !showAirportModal.value
+}
 </script>
 
 <template>
@@ -133,6 +214,77 @@ const handleLogout = async () => {
             <Bars3Icon v-if="!isSidebarOpen" class="h-5 w-5" />
             <XMarkIcon v-else class="h-5 w-5" />
           </button>
+        </div>
+      </div>
+
+      <!-- Airport Selection Section -->
+      <div v-if="availableAirports.length > 0" class="border-b border-gray-700 px-4 py-3">
+        <!-- Versión expandida -->
+        <div v-if="isSidebarOpen">
+          <label class="block text-xs font-medium text-gray-400 uppercase tracking-wider mb-2">
+            Aeropuerto Actual
+          </label>
+          <select 
+            :value="selectedAirportId"
+            @change="handleAirportChange($event.target.value)"
+            class="w-full bg-gray-800 border border-gray-600 text-white text-sm rounded-lg focus:ring-blue-500 focus:border-blue-500 p-2"
+          >
+            <option value="">Seleccionar aeropuerto...</option>
+            <option 
+              v-for="airport in availableAirports" 
+              :key="airport.id" 
+              :value="airport.id"
+            >
+              {{ airport.descripcion }}
+            </option>
+          </select>
+        </div>
+        
+        <!-- Versión contraída -->
+        <div v-else class="relative group">
+          <button
+            @click="toggleAirportModal"
+            type="button"
+            data-airport-toggle
+            class="flex items-center justify-center w-full p-2 text-white transition duration-75 rounded-lg group hover:bg-gray-700 relative"
+            :title="selectedAirport ? `Aeropuerto: ${selectedAirport.descripcion}` : 'Seleccionar aeropuerto'"
+          >
+            <MapPinIcon class="w-5 h-5 text-gray-400 flex-shrink-0" />
+          </button>
+          
+          <!-- Modal para versión contraída -->
+          <div 
+            v-if="showAirportModal"
+            class="airport-modal absolute left-full ml-2 bg-gray-800 border border-gray-600 rounded-lg shadow-xl py-3 px-4 min-w-[250px] max-w-[300px] z-50"
+            @click.stop
+          >
+            <div class="flex justify-between items-center mb-3 pb-2 border-b border-gray-600">
+              <h3 class="text-sm font-semibold text-white">Seleccionar Aeropuerto</h3>
+              <button 
+                @click="showAirportModal = false"
+                class="text-gray-400 hover:text-white text-lg font-bold leading-none"
+              >×</button>
+            </div>
+            
+            <div class="space-y-2 max-h-60 overflow-y-auto">
+              <div 
+                v-for="airport in availableAirports" 
+                :key="airport.id"
+                @click="handleAirportChange(airport.id.toString())"
+                :class="[
+                  'p-2 rounded cursor-pointer transition-colors text-sm',
+                  selectedAirport?.id.toString() === airport.id.toString()
+                    ? 'bg-gray-600 text-white border border-gray-500' 
+                    : 'hover:bg-gray-700 text-gray-300'
+                ]"
+              >
+                <div class="font-medium">{{ airport.descripcion }}</div>
+                <div v-if="selectedAirport?.id.toString() === airport.id.toString()" class="text-xs text-gray-400 mt-1">
+                  Actual
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -170,40 +322,6 @@ const handleLogout = async () => {
         </div>
       </nav>
 
-      <!-- User info -->
-      <div class="p-4">
-        <div
-          v-if="isSidebarOpen"
-          class="flex items-center justify-between rounded-lg bg-gray-800 p-3"
-        >
-          <div class="flex items-center min-w-0">
-            <UserCircleIcon class="h-8 w-8 flex-shrink-0 text-gray-400" />
-            <div class="ml-3 overflow-hidden text-left">
-              <div class="truncate text-sm font-medium text-white">
-                {{ userName }}
-              </div>
-              <div class="truncate text-xs text-gray-400">Operador</div>
-            </div>
-          </div>
-          <button
-            @click="handleLogout"
-            class="rounded-lg p-2 text-gray-400 transition-colors hover:bg-gray-700 hover:text-white flex-shrink-0"
-            title="Cerrar Sesión"
-          >
-            <ArrowRightOnRectangleIcon class="h-4 w-4" />
-          </button>
-        </div>
-
-        <div v-else>
-          <button
-            @click="handleLogout"
-            class="flex w-full justify-center rounded-lg p-2 text-gray-400 transition-colors hover:bg-gray-700 hover:text-white"
-            title="Cerrar Sesión"
-          >
-            <UserCircleIcon class="h-6 w-6" />
-          </button>
-        </div>
-      </div>
 
       <!-- App info -->
       <div class="border-t border-gray-700">

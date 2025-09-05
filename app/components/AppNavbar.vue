@@ -1,15 +1,6 @@
 <script setup lang="ts">
 import { BellIcon, Cog6ToothIcon } from '@heroicons/vue/24/outline';
-import { authService } from '~/utils/auth';
-import { computed } from 'vue';
-
-const userData = computed(() => authService.getUserData())
-const userInitials = computed(() => {
-  if (!userData.value) return 'U'
-  const firstName = userData.value.first_name || userData.value.username || ''
-  const lastName = userData.value.last_name || ''
-  return `${firstName.charAt(0)}${lastName.charAt(0)}`.toUpperCase()
-})
+import UserDropdown from '~/components/ui/UserDropdown.vue';
 
 // Estado para notificaciones
 const notificationCount = ref(3) // Demo
@@ -22,10 +13,6 @@ const handleNotifications = () => {
 const handleSettings = () => {
   console.log('Abrir configuración')
   // Navegar a configuración
-}
-
-const handleProfile = () => {
-  navigateTo('/profile')
 }
 </script>
 
@@ -68,20 +55,8 @@ const handleProfile = () => {
             <Cog6ToothIcon class="h-6 w-6" />
           </button>
 
-          <!-- User Profile -->
-          <div class="relative">
-            <button
-              @click="handleProfile"
-              class="flex items-center text-sm rounded-full focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500"
-            >
-              <span class="sr-only">Abrir menú de usuario</span>
-              <div class="h-8 w-8 rounded-full bg-blue-500 flex items-center justify-center">
-                <span class="text-sm font-medium text-white">
-                  {{ userInitials }}
-                </span>
-              </div>
-            </button>
-          </div>
+          <!-- User Profile Dropdown -->
+          <UserDropdown />
           
         </div>
       </div>

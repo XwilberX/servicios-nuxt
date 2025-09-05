@@ -176,24 +176,70 @@ export function getCSRFEndpointUrl(): string {
   return buildAuthApiUrl(API_CONFIG.AUTH_API.ENDPOINTS.CSRF)
 }
 
+// Cache simple para token CSRF
+let cachedCSRFToken: string | null = null
+let tokenCacheTime = 0
+const CACHE_DURATION = 5 * 60 * 1000 // 5 minutos
+
+// Función para obtener token CSRF con cache
+async function getCSRFToken(): Promise<string | null> {
+  try {
+    // Usar cache si es válido
+    const now = Date.now()
+    if (cachedCSRFToken && now - tokenCacheTime < CACHE_DURATION) {
+      return cachedCSRFToken
+    }
+
+    // Obtener nuevo token del servidor
+    const response = await $fetch<any>(buildAuthApiUrl(API_CONFIG.AUTH_API.ENDPOINTS.CSRF), {
+      method: 'GET',
+      credentials: 'include'
+    })
+    
+    const token = response.csrfToken || response.csrf_token || response.token
+    if (token) {
+      cachedCSRFToken = token
+      tokenCacheTime = now
+    }
+    
+    return token || null
+  } catch (error) {
+    console.warn('Error obteniendo token CSRF:', error)
+    return null
+  }
+}
+
 // Función para hacer requests HTTP con configuración Nuxt
 export async function makeApiRequest<T = any>(
   url: string, 
   options: ApiRequestOptions = {}
 ): Promise<ApiResponse<T>> {
   try {
+    // Obtener token CSRF solo para POST requests
+    let csrfToken: string | null = null
+    if (options.method === 'POST') {
+      csrfToken = await getCSRFToken()
+    }
+
     const response = await $fetch<ApiResponse<T>>(url, {
       method: options.method || 'GET',
       body: options.body,
       query: options.query,
       headers: {
         'Content-Type': 'application/json',
+        ...(csrfToken && { 'X-CSRFToken': csrfToken }),
         ...options.headers
       },
+      credentials: 'include', // Incluir cookies en requests cross-origin
       onRequest({ request, options }) {
-        // Log de requests en desarrollo
+        // Log de requests en desarrollo  
         if (process.dev) {
-          console.log('API Request:', request, options.method)
+          console.log('🚀 API Request:', {
+            url: request,
+            method: options.method,
+            headers: Object.fromEntries(options.headers?.entries() || []),
+            body: options.body
+          })
         }
       },
       onRequestError({ error }) {
